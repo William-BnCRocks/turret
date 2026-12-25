@@ -1,0 +1,16 @@
+.{
+    .name = .turret,
+    .version = "0.1.0",
+    .fingerprint = 0xc9e27f2513609463,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "examples",
+        "src",
+        "tests",
+        "LICENSE",
+        "README.md",
+    },
+}
