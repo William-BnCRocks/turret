@@ -30,8 +30,9 @@ const Vault = struct {
     pub fn key(_: *tool.Call) SecretHandle {
         return .fromName("key");
     }
-    pub fn keys(_: *tool.Call) struct { all: []const SecretHandle, main: SecretHandle } {
-        return .{ .all = &.{ .fromName("key"), .fromName("key") }, .main = .fromName("key") };
+    pub fn keys(call: *tool.Call) !struct { all: []const SecretHandle, main: SecretHandle } {
+        const all = try call.arena.dupe(SecretHandle, &.{ .fromName("key"), .fromName("key") });
+        return .{ .all = all, .main = .fromName("key") };
     }
     pub fn use(call: *tool.Call, args: struct { key: SecretHandle }) ![]const u8 {
         return std.fmt.allocPrint(call.arena, "used {s}", .{try call.secret(args.key)});
