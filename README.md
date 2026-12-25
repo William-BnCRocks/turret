@@ -31,10 +31,25 @@ Needs Zig 0.17.1.
 zig build                                   # zig-out/bin/turret serves 50 example tools over MCP on stdio
 zig build test                              # all tests; add -Doptimize=ReleaseSafe for the optimized build
 zig build check-wasm                        # the core for wasm32-freestanding
+zig build audit                             # tests in Debug and ReleaseSafe, freestanding and consumer builds
 zig build bench
 ```
 
-Your own tools are plain structs:
+To use it in your own project, add the package:
+
+```sh
+zig fetch --save https://github.com/William-BnCRocks/turret/archive/refs/tags/v0.1.0.tar.gz
+```
+
+Then import it in `build.zig`, where `exe` is your executable:
+
+```zig
+const turret = b.dependency("turret", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("turret", turret.module("turret"));
+```
+
+[examples/consumer_smoke](examples/consumer_smoke) is a complete project that does this. Your own tools are plain
+structs:
 
 ```zig
 const std = @import("std");
@@ -146,6 +161,8 @@ them, so a callback can wait for a tool like any other code.
   encoded form, such as Base64, is not recognized; a tool must not return one.
 - Tools run with the rights of the host. The limits cover the script, not what a tool does.
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Measurements
 
 From `zig build bench` on one core of a busy AMD Ryzen 9 3950X (Linux), so expect some variation:
@@ -165,4 +182,4 @@ One gas is about one instruction. The default limits are 1 M gas and 4 MiB of li
 
 ## License
 
-MIT
+[MIT](LICENSE)

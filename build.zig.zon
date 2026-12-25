@@ -12,5 +12,6 @@
         "tests",
         "LICENSE",
         "README.md",
+        "SECURITY.md",
     },
 }

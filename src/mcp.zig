@@ -338,7 +338,7 @@ pub const Store = struct {
         const id = idOf(bytes);
         if (s.directory) |d| {
             save(d, id, bytes) catch return null;
-            s.prune(d);
+            s.prune(d, id);
             return id;
         }
         if (bytes.len > MAX_MEMORY) return null;
@@ -403,9 +403,10 @@ pub const Store = struct {
         try file.replace(d.io);
     }
 
-    /// Deletes the oldest files beyond the limit. A file that cannot be
-    /// listed or deleted is left for the next time.
-    fn prune(s: *const Store, d: Directory) void {
+    /// Deletes the oldest files beyond the limit, but never `newest`: its time
+    /// may equal that of others, or be earlier if the clock was set back. A
+    /// file that cannot be listed or deleted is left for the next time.
+    fn prune(s: *const Store, d: Directory, newest: Id) void {
         while (true) {
             var count: usize = 0;
             var oldest: ?struct { id: Id, time: i96 } = null;
@@ -415,10 +416,12 @@ pub const Store = struct {
                 const id = parseId(file.name[0 .. file.name.len - EXTENSION.len]) orelse continue;
                 const stat = d.dir.statFile(d.io, file.name, .{ .follow_symlinks = false }) catch continue;
                 count += 1;
+                if (std.mem.eql(u8, &id, &newest)) continue;
                 if (oldest == null or stat.mtime.nanoseconds < oldest.?.time) oldest = .{ .id = id, .time = stat.mtime.nanoseconds };
             }
             if (count <= s.max_snapshots) return;
-            d.dir.deleteFile(d.io, &fileName(oldest.?.id)) catch return;
+            const victim = oldest orelse return;
+            d.dir.deleteFile(d.io, &fileName(victim.id)) catch return;
         }
     }
 };
@@ -737,13 +740,38 @@ test "a full store drops the oldest" {
         var store: Store = .{ .gpa = testing.allocator, .directory = directory, .max_snapshots = 5 };
         defer store.deinit();
         const first = (try store.put("first")).?;
+        if (directory) |d| try setTime(d, first, 1);
         for (0..5) |i| {
             var buffer: [16]u8 = undefined;
-            _ = (try store.put(try std.fmt.bufPrint(&buffer, "{d}", .{i}))).?;
+            const id = (try store.put(try std.fmt.bufPrint(&buffer, "{d}", .{i}))).?;
+            if (directory) |d| try setTime(d, id, @intCast(i + 2));
         }
         try testing.expectEqual(null, try store.load(arena.allocator(), first));
         try testing.expectEqualStrings("4", (try store.load(arena.allocator(), Store.idOf("4"))).?);
     }
+}
+
+/// Files written in a row can get the same time from a coarse clock.
+fn setTime(d: Store.Directory, id: Store.Id, seconds: i64) !void {
+    const file = try d.dir.openFile(d.io, &Store.fileName(id), .{ .mode = .read_write });
+    defer file.close(d.io);
+    try file.setTimestamps(d.io, .{ .modify_timestamp = .{ .new = .fromNanoseconds(@as(i96, seconds) * std.time.ns_per_s) } });
+}
+
+test "a full directory keeps the snapshot it just saved" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const directory: Store.Directory = .{ .io = testing.io, .dir = tmp.dir };
+    var store: Store = .{ .gpa = testing.allocator, .directory = directory, .max_snapshots = 1 };
+    defer store.deinit();
+    const other = (try store.put("other")).?;
+    // The year 2100, so that the next snapshot looks older.
+    try setTime(directory, other, 4_102_444_800);
+    const saved = (try store.put("saved")).?;
+    try testing.expectEqualStrings("saved", (try store.load(arena.allocator(), saved)).?);
+    try testing.expectEqual(null, try store.load(arena.allocator(), other));
 }
 
 test "serve survives bad lines" {

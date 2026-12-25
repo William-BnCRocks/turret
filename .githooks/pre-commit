@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Enable with: git config core.hooksPath .githooks
+set -euo pipefail
+
+# Whitespace errors and conflict markers.
+git diff --cached --check
+
+# Secrets and build caches, at any depth.
+while IFS= read -r -d '' path; do
+  case "/$path" in
+    */.env | */.env.* | *.pem | *.key | *.p12 | *.pfx | */id_rsa | */id_ed25519 | */.zig-cache/* | */zig-out/* | */zig-pkg/*)
+      echo "pre-commit: blocked path: $path" >&2
+      exit 1
+      ;;
+  esac
+done < <(git diff --cached -z --name-only --diff-filter=ACMRT)
+
+# Formatting of what is staged, which may differ from the working tree.
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+staged=()
+while IFS= read -r -d '' path; do
+  case "$(git ls-files -s -- ":(top,literal)$path")" in 120000*) continue ;; esac # a symlink
+  mkdir -p "$tmpdir/$(dirname -- "$path")"
+  git show ":$path" >"$tmpdir/$path"
+  staged+=("$tmpdir/$path")
+done < <(git diff --cached -z --name-only --diff-filter=ACMRT -- '*.zig' '*.zon')
+if [ "${#staged[@]}" -gt 0 ]; then
+  if ! command -v "${ZIG:-zig}" >/dev/null 2>&1; then
+    echo "pre-commit: zig not found; install it or set ZIG" >&2
+    exit 1
+  fi
+  "${ZIG:-zig}" fmt --check "${staged[@]}"
+fi
+
+# Added comments that excuse a problem instead of fixing it.
+added="$(git diff --cached -U0 --no-color --no-ext-diff -- ':!.githooks')"
+marker='(hack|workaround|fixme|temporary[[:space:]]+(fix|hack|workaround))([^[:alnum:]_]|$)'
+# The `//` of a URL follows a colon and does not start a comment.
+if grep -Ei "^\+(.*[^:])?(//|/\*|#)[[:space:]]*$marker" <<<"$added" >&2; then
+  echo "pre-commit: blocked workaround comment; fix the cause instead" >&2
+  exit 1
+fi
