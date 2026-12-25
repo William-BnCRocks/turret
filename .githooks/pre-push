@@ -9,4 +9,23 @@ if [ -n "$changed" ]; then
   exit 1
 fi
 
+# Git writes "<local ref> <local oid> <remote ref> <remote oid>" for each ref.
+head="$(git rev-parse --verify 'HEAD^{commit}')"
+refs=0
+updates=0
+if [ ! -t 0 ]; then
+  while read -r local_ref local_oid _; do
+    refs=$((refs + 1))
+    case "$local_oid" in *[!0]*) ;; *) continue ;; esac # a deletion
+    updates=$((updates + 1))
+    if [ "$(git rev-parse --verify --quiet "$local_oid^{commit}")" != "$head" ]; then
+      echo "pre-push: $local_ref is not the commit that is checked out; check it out so that the audit covers it" >&2
+      exit 1
+    fi
+  done
+fi
+if [ "$refs" -gt 0 ] && [ "$updates" -eq 0 ]; then
+  exit 0
+fi
+
 "${ZIG:-zig}" build audit -j2 --summary all </dev/null
