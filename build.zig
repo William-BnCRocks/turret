@@ -9,16 +9,73 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    const showcase = module(b, "examples/showcase.zig", target, optimize, turret);
+    const test_step = b.step("test", "Run all tests");
+    const stdio_step = b.step("test-mcp", "Run the MCP test against the binary");
+    test_step.dependOn(stdio_step);
+    const exe = addSuites(b, target, optimize, turret, test_step, stdio_step);
 
-    const exe = b.addExecutable(.{ .name = "turret", .root_module = module(b, "src/main.zig", target, optimize, turret) });
-    exe.root_module.addImport("showcase", showcase);
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Serve the example tools over MCP on stdio").dependOn(&run.step);
 
-    const test_step = b.step("test", "Run all tests");
+    const fast = module(b, "examples/bench.zig", target, .ReleaseFast, rootModule(b, target, .ReleaseFast));
+    const bench = b.addExecutable(.{ .name = "bench", .root_module = fast });
+    b.step("bench", "Measure latency, gas throughput and snapshot size").dependOn(&b.addRunArtifact(bench).step);
+
+    // The core imports nothing from an operating system. `mcp` does, and is
+    // left out because nothing in the example refers to it.
+    const wasm = b.addExecutable(.{
+        .name = "freestanding",
+        .root_module = freestandingModule(b, .{ .cpu_arch = .wasm32, .os_tag = .freestanding }, optimize),
+    });
+    wasm.entry = .disabled;
+    wasm.rdynamic = true;
+    const wasm_step = b.step("check-wasm", "Compile the core for wasm32-freestanding");
+    wasm_step.dependOn(&wasm.step);
+
+    const native = b.addObject(.{
+        .name = "freestanding",
+        .root_module = freestandingModule(b, .{ .cpu_arch = .x86_64, .os_tag = .freestanding, .abi = .none }, optimize),
+    });
+    const native_step = b.step("check-freestanding", "Compile the core for x86_64-freestanding-none");
+    native_step.dependOn(&native.step);
+
+    // A separate build, so that it sees the package the way a dependent does.
+    const consumer = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "run", "-j2" });
+    consumer.setCwd(b.path("examples/consumer_smoke"));
+    consumer.setName("consumer smoke");
+    consumer.has_side_effects = true;
+    const consumer_step = b.step("test-consumer", "Build and run a project that depends on this package");
+    consumer_step.dependOn(&consumer.step);
+
+    const audit = b.step("audit", "Run all tests in Debug and ReleaseSafe, and check the freestanding and consumer builds");
+    for ([_]std.builtin.OptimizeMode{ .Debug, .ReleaseSafe }) |mode| {
+        if (mode == optimize) {
+            audit.dependOn(test_step);
+        } else {
+            _ = addSuites(b, target, mode, rootModule(b, target, mode), audit, audit);
+        }
+    }
+    audit.dependOn(native_step);
+    audit.dependOn(wasm_step);
+    audit.dependOn(consumer_step);
+}
+
+/// Adds every test suite to `test_step`, and the one that drives the real
+/// binary over pipes to `stdio_step`. Returns that binary.
+fn addSuites(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    turret: *std.Build.Module,
+    test_step: *std.Build.Step,
+    stdio_step: *std.Build.Step,
+) *std.Build.Step.Compile {
+    const showcase = module(b, "examples/showcase.zig", target, optimize, turret);
+    const exe = b.addExecutable(.{ .name = "turret", .root_module = module(b, "src/main.zig", target, optimize, turret) });
+    exe.root_module.addImport("showcase", showcase);
+
     const suites = [_]*std.Build.Module{
         turret,
         showcase,
@@ -31,34 +88,21 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = suite })).step);
     }
 
-    // Drives the real binary over pipes.
     const stdio = module(b, "tests/mcp_stdio.zig", target, optimize, turret);
     const options = b.addOptions();
     options.addOptionPath("exe", exe.getEmittedBin());
     stdio.addOptions("options", options);
-    const stdio_step = b.step("test-mcp", "Run the MCP test against the binary");
     stdio_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = stdio })).step);
-    test_step.dependOn(stdio_step);
+    return exe;
+}
 
-    const fast = module(b, "examples/bench.zig", target, .ReleaseFast, null);
-    fast.addImport("turret", b.createModule(.{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = .ReleaseFast,
-    }));
-    const bench = b.addExecutable(.{ .name = "bench", .root_module = fast });
-    b.step("bench", "Measure latency, gas throughput and snapshot size").dependOn(&b.addRunArtifact(bench).step);
+fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return module(b, "src/root.zig", target, optimize, null);
+}
 
-    const freestanding = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
-    const wasm = b.addExecutable(.{ .name = "freestanding", .root_module = module(b, "examples/freestanding.zig", freestanding, optimize, null) });
-    wasm.root_module.addImport("turret", b.createModule(.{
-        .root_source_file = b.path("src/root.zig"),
-        .target = freestanding,
-        .optimize = optimize,
-    }));
-    wasm.entry = .disabled;
-    wasm.rdynamic = true;
-    b.step("check-wasm", "Compile the core for wasm32-freestanding").dependOn(&wasm.step);
+fn freestandingModule(b: *std.Build, query: std.Target.Query, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const target = b.resolveTargetQuery(query);
+    return module(b, "examples/freestanding.zig", target, optimize, rootModule(b, target, optimize));
 }
 
 fn module(

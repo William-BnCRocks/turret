@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Enable with: git config core.hooksPath .githooks
+set -euo pipefail
+
+# The audit reads the working tree, so tracked files must match the commit.
+changed="$(git status --porcelain --untracked-files=no)"
+if [ -n "$changed" ]; then
+  printf 'pre-push: tracked files have uncommitted changes; commit or stash them:\n%s\n' "$changed" >&2
+  exit 1
+fi
+
+"${ZIG:-zig}" build audit -j2 --summary all </dev/null
